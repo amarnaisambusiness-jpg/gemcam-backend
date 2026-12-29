@@ -4,7 +4,6 @@ import { GoogleGenAI } from "@google/genai";
 const app = express();
 const port = process.env.PORT || 10000;
 
-// Gemini API കീ ഇനിഷ്യലൈസ് ചെയ്യുന്നു
 const ai = new GoogleGenAI({
   apiKey: process.env.GEMINI_API_KEY
 });
@@ -15,11 +14,9 @@ let latestImage = null;
 let latestAnswer = "Waiting for photo...";
 let latestUpdatedAt = null;
 
-// JSON, raw body സപ്പോർട്ട് (ചിത്രങ്ങൾ സ്വീകരിക്കാൻ)
 app.use(express.json({ limit: "5mb" }));
 app.use(express.raw({ type: "image/jpeg", limit: "5mb" }));
 
-// CORS ഹെഡറുകൾ (ESP32-CAM കണക്റ്റ് ചെയ്യാൻ)
 app.use((req, res, next) => {
   res.header("Access-Control-Allow-Origin", "*");
   res.header("Access-Control-Allow-Headers", "Origin, X-Requested-With, Content-Type, Accept");
@@ -27,34 +24,68 @@ app.use((req, res, next) => {
   next();
 });
 
-// 1. ഹോം പേജ് (സെർവർ റണ്ണിങ് ആണോ എന്ന് നോക്കാൻ)
 app.get("/", (req, res) => {
   res.send("GEMCAM AI CALCULATOR SERVER IS RUNNING");
 });
 
-// 2. ESP32-CAM ചിത്രം അപ്‌ലോഡ് ചെയ്യുന്ന എൻഡ്‌പോയിന്റ്
+// ESP32-CAM നേരിട്ട് ഉത്തരം പ്രതീക്ഷിക്കുന്ന എൻഡ്‌പോയിന്റ്
+app.post("/analyze", async (req, res) => {
+  try {
+    if (!req.body || req.body.length === 0) {
+      return res.status(400).json({ error: "No image data received" });
+    }
+
+    const base64Image = Buffer.isBuffer(req.body)
+      ? req.body.toString("base64")
+      : Buffer.from(req.body).toString("base64");
+
+    latestImage = base64Image;
+    latestUpdatedAt = new Date().toISOString();
+
+    const answer = await solveImageWithGemini(base64Image);
+    latestAnswer = answer;
+
+    res.json({
+      answer,
+      updatedAt: latestUpdatedAt
+    });
+  } catch (err) {
+    console.error("Analyze error:", err);
+    res.status(500).json({ error: "Error analyzing image" });
+  }
+});
+
+// പഴയ ബ്രൗസർ/പോളിംഗ് ഫ്ലോ നിലനിർത്താൻ
 app.post("/upload", async (req, res) => {
   try {
     if (!req.body || req.body.length === 0) {
       return res.status(400).send("No image data received");
     }
 
-    const base64Image = req.body.toString("base64");
+    const base64Image = Buffer.isBuffer(req.body)
+      ? req.body.toString("base64")
+      : Buffer.from(req.body).toString("base64");
+
     latestImage = base64Image;
     latestUpdatedAt = new Date().toISOString();
     latestAnswer = "Analyzing photo...";
 
     res.send("Image received successfully");
 
-    // പശ്ചാത്തലത്തിൽ ജെമിനി വഴി ഉത്തരം കണ്ടെത്തുന്നു
-    solveImage(base64Image);
+    solveImageWithGemini(base64Image)
+      .then((ans) => {
+        latestAnswer = ans;
+      })
+      .catch((error) => {
+        console.error("Gemini Error:", error);
+        latestAnswer = "AI Analysis failed: " + error.message;
+      });
   } catch (err) {
     console.error("Upload error:", err);
     res.status(500).send("Error uploading image");
   }
 });
 
-// 3. ഫോൺ ബ്രൗസറിന് ഉത്തരം നൽകുന്ന എൻഡ്‌പോയിന്റ്
 app.get("/answer", (req, res) => {
   res.json({
     answer: latestAnswer,
@@ -62,8 +93,7 @@ app.get("/answer", (req, res) => {
   });
 });
 
-// 4. Gemini ഉപയോഗിച്ച് ചിത്രം വിശകലനം ചെയ്യുന്ന ഫംഗ്ഷൻ
-async function solveImage(imageBase64) {
+async function solveImageWithGemini(imageBase64) {
   const prompt = `
 You are GEMCAM AI, a careful school question solver.
 
@@ -103,10 +133,10 @@ Use plain text only. Keep the response concise for a small display. Do not omit 
       ]
     });
 
-    latestAnswer = response.text || "No response text received from AI.";
+    return response.text || "No response text received from AI.";
   } catch (error) {
     console.error("Gemini Error:", error);
-    latestAnswer = "AI Analysis failed: " + error.message;
+    return "AI Analysis failed: " + error.message;
   }
 }
 
