@@ -1,4 +1,3 @@
-
 import express from "express";
 import { GoogleGenAI } from "@google/genai";
 
@@ -10,6 +9,10 @@ const ai = new GoogleGenAI({
 });
 
 const GEMINI_MODEL = "gemini-3.5-flash-lite";
+
+let latestImage = null;
+let latestAnswer = "Waiting for photo...";
+let latestUpdatedAt = null;
 
 // Receive raw JPEG images up to 2 MB.
 app.use(
@@ -95,12 +98,15 @@ app.post("/analyze", async (req, res) => {
     const imageBase64 = req.body.toString("base64");
     const answer = await solveImage(imageBase64);
 
+    latestImage = Buffer.from(req.body);
+    latestAnswer = answer;
+    latestUpdatedAt = new Date().toISOString();
+
     console.log("AI answer:", answer);
 
     return res.status(200).json({
       result: answer
     });
-
   } catch (error) {
     console.error("AI request failed:", error);
 
@@ -131,6 +137,55 @@ app.post("/analyze", async (req, res) => {
       error: "AI server error. Check Render logs."
     });
   }
+});
+
+app.get("/latest.jpg", (req, res) => {
+  if (!latestImage) {
+    return res.status(404).send("No image yet");
+  }
+  res.type("image/jpeg").send(latestImage);
+});
+
+app.get("/api/latest", (req, res) => {
+  res.json({
+    hasImage: Boolean(latestImage),
+    answer: latestAnswer,
+    updatedAt: latestUpdatedAt
+  });
+});
+
+app.get("/preview", (req, res) => {
+  res.type("html").send(`<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>GEMCAM Preview</title>
+  <style>
+    body { font-family: sans-serif; max-width: 720px; margin: 20px auto; padding: 0 14px; }
+    img { width: 100%; border-radius: 10px; border: 1px solid #ccc; }
+    pre { background: #111; color: #0f0; padding: 14px; border-radius: 10px; white-space: pre-wrap; }
+  </style>
+</head>
+<body>
+  <h2>GEMCAM Photo & Answer</h2>
+  <button onclick="refreshNow()">Refresh</button>
+  <p><img id="img" src="/latest.jpg" alt="Latest capture" /></p>
+  <pre id="ans">Loading...</pre>
+  <script>
+    async function refreshNow() {
+      const r = await fetch("/api/latest?t=" + Date.now());
+      const d = await r.json();
+      document.getElementById("ans").textContent = d.answer || "No answer";
+      if (d.hasImage) {
+        document.getElementById("img").src = "/latest.jpg?t=" + Date.now();
+      }
+    }
+    setInterval(refreshNow, 2500);
+    refreshNow();
+  </script>
+</body>
+</html>`);
 });
 
 app.listen(port, "0.0.0.0", () => {
